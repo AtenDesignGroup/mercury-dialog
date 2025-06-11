@@ -5,7 +5,12 @@
  */
 
 import {LitElement, html, css} from 'lit';
-import {customElement, property, queryAsync} from 'lit/decorators.js';
+import {
+  customElement,
+  property,
+  queryAsync,
+  state,
+} from 'lit/decorators.js';
 
 // enum DialogStatus {
 //   Closed = "closed",
@@ -96,7 +101,7 @@ export class MercuryDialog extends LitElement {
       margin: 0 auto 0 0;
       max-height: 100dvh;
       max-width: 100dvw;
-      width: var(--me-dialog-dock-width, var(--me-dialog-width-default, 400px));
+      width: var(--me-dialog-dock-left-width, var(--me-dialog-width-default, 400px));
     }
 
     dialog[data-dock='right'] {
@@ -105,7 +110,7 @@ export class MercuryDialog extends LitElement {
       margin: 0 0 0 auto;
       max-height: 100dvh;
       max-width: 100dvw;
-      width: var(--me-dialog-dock-width, var(--me-dialog-width-default, 400px));
+      width: var(--me-dialog-dock-right-width, var(--me-dialog-width-default, 400px));
     }
 
     dialog[data-dock='bottom'] {
@@ -113,7 +118,7 @@ export class MercuryDialog extends LitElement {
       margin: auto 0 0 0;
       width: auto;
       max-width: 100dvw;
-      height: var(--me-dialog-dock-height, var(--me-dialog-height-default, 400px));
+      height: var(--me-dialog-dock-bottom-height, var(--me-dialog-height-default, 400px));
     }
 
     dialog[data-dock='top'] {
@@ -121,7 +126,7 @@ export class MercuryDialog extends LitElement {
       margin: 0 0 auto 0;
       width: auto;
       max-width: 100dvw;
-      height: var(--me-dialog-dock-height, var(--me-dialog-height-default, 400px));
+      height: var(--me-dialog-dock-top-height, var(--me-dialog-height-default, 400px));
     }
 
     dialog::backdrop {
@@ -365,19 +370,19 @@ export class MercuryDialog extends LitElement {
   @property({type: String, attribute: false})
   returnValue = '';
 
-  @property({type: Number, reflect: true})
-  private height = 400;
-
-  @property({type: Number, reflect: true})
-  private width = 400;
-
   /**
    * Whether or not the dialog is resizable.
    */
   @property({type: Boolean, reflect: true})
   resizable = false;
 
-  @property({type: DialogInteraction, attribute: false})
+  @state()
+  protected _height: number | null = null;
+
+  @state()
+  protected _width: number | null = null;
+
+  @state()
   private _dialogInteraction = DialogInteraction.Idle;
 
   /**
@@ -397,6 +402,7 @@ export class MercuryDialog extends LitElement {
   private _offsetLeft = 0;
   // private _dialogStatus = DialogStatus.Closed;
   private _resizeDirection = ResizeDirection.None;
+  private _resizeObserver: ResizeObserver | null = null;
   private styles = document.createElement('style');
 
   override connectedCallback() {
@@ -532,7 +538,7 @@ export class MercuryDialog extends LitElement {
     `;
   }
 
-  override updated(changedProperties) {
+  override async updated(changedProperties) {
     if (changedProperties.has('dock') || changedProperties.has('push') || changedProperties.has('modal')) {
       this._pushBody();
     }
@@ -540,6 +546,31 @@ export class MercuryDialog extends LitElement {
       this.getRootNode().addEventListener('keydown', (e: Event) => this._keydownHandler(e));
     } else {
       this.getRootNode().removeEventListener('keydown', (e: Event) => this._keydownHandler(e));
+    }
+
+    if (this.dock !== 'none') {
+      if (this.open) {
+        // Set up resize observer when dialog opens
+        const dialog = await this._dialog;
+        if (!this._resizeObserver) {
+          this._resizeObserver = new ResizeObserver((entries) => {
+            for (const entry of entries) {
+              if (!this._height || !this._width) {
+                this._height = entry.contentRect.height;
+                this._width = entry.contentRect.width;
+                document.documentElement.style.setProperty(`--me-dialog-dock-${this.dock}-height`, `${this._height}px`);
+                document.documentElement.style.setProperty(`--me-dialog-dock-${this.dock}-width`, `${this._width}px`);
+              }
+            }
+          });
+        }
+        this._resizeObserver.observe(dialog);
+      } else {
+        // Clean up observer when dialog closes
+        if (this._resizeObserver) {
+          this._resizeObserver.disconnect();
+        }
+      }
     }
   }
 
@@ -600,13 +631,20 @@ export class MercuryDialog extends LitElement {
 
   private _onDock = (direction = 'right') => async () => {
     const dialog = await this._dialog;
+
     dialog.style.removeProperty('inset');
     dialog.style.removeProperty('height');
     dialog.style.removeProperty('width');
+
     this.dock = direction;
 
-    document.documentElement.style.setProperty('--me-dialog-dock-height', `${this.height}px`);
-    document.documentElement.style.setProperty('--me-dialog-dock-width', `${this.width}px`);
+    if (dialog.offsetHeight > 0) {
+      document.documentElement.style.setProperty(`--me-dialog-dock-${direction}-height`, `${this._height}px`);
+    }
+
+    if (dialog.offsetWidth > 0) {
+      document.documentElement.style.setProperty(`--me-dialog-dock-${direction}-height`, `${this._width}px`);
+    }
     this._pushBody();
   };
 
@@ -635,8 +673,8 @@ export class MercuryDialog extends LitElement {
     const dialog = await this._dialog;
     this._dragStartX = event.clientX;
     this._dragStartY = event.clientY;
-    this._dragStartHeight = this.height;
-    this._dragStartWidth = this.width;
+    this._dragStartHeight = dialog.offsetHeight;
+    this._dragStartWidth = dialog.offsetWidth;
     this._offsetLeft = dialog.offsetLeft;
     this._offsetTop = dialog.offsetTop;
 
@@ -671,20 +709,20 @@ export class MercuryDialog extends LitElement {
       case DialogInteraction.Resize:
         switch (this._resizeDirection) {
           case ResizeDirection.N:
-            this.height = Math.min(this._dragStartHeight - diffY, window.innerHeight);
-            document.documentElement.style.setProperty('--me-dialog-dock-height', `${this.height}px`);
+            this._height = Math.min(this._dragStartHeight - diffY, window.innerHeight);
+            document.documentElement.style.setProperty(`--me-dialog-dock-${this.dock}-height`, `${this._height}px`);
             break;
           case ResizeDirection.E:
-            this.width = Math.min(this._dragStartWidth + diffX, window.innerWidth);
-            document.documentElement.style.setProperty('--me-dialog-dock-width', `${this.width}px`);
+            this._width = Math.min(this._dragStartWidth + diffX, window.innerWidth);
+            document.documentElement.style.setProperty(`--me-dialog-dock-${this.dock}-width`, `${this._width}px`);
             break;
           case ResizeDirection.S:
-            this.height = Math.min(this._dragStartHeight + diffY, window.innerHeight);
-            document.documentElement.style.setProperty('--me-dialog-dock-height', `${this.height}px`);
+            this._height = Math.min(this._dragStartHeight + diffY, window.innerHeight);
+            document.documentElement.style.setProperty(`--me-dialog-dock-${this.dock}-height`, `${this._height}px`);
             break;
           case ResizeDirection.W:
-            this.width = Math.min(this._dragStartWidth - diffX, window.innerWidth);
-            document.documentElement.style.setProperty('--me-dialog-dock-width', `${this.width}px`);
+            this._width = Math.min(this._dragStartWidth - diffX, window.innerWidth);
+            document.documentElement.style.setProperty(`--me-dialog-dock-${this.dock}-width`, `${this._width}px`);
             break;
           default:
             break;
@@ -699,23 +737,23 @@ export class MercuryDialog extends LitElement {
    * Sets padding on the <body> element for to compensate for any
    * push enabled docked dialogs.
    */
-  private _pushBody = () => {
+  private _pushBody = async () => {
     const padding = {top: '', right: '', bottom: '', left: ''};
 
     // Loop over all dialogs in case of multiples.
     if (this.open && this.push) {
       switch (this.dock) {
         case 'top':
-          padding.top = 'padding-top: var(--me-dialog-offset-top, var(--me-dialog-dock-height)) !important;';
+          padding.top = `padding-top: var(--me-dialog-offset-top, var(--me-dialog-dock-${this.dock}-height)) !important;`;
           break;
         case 'right':
-          padding.right = 'padding-right: var(--me-dialog-offset-right, var(--me-dialog-dock-width)) !important;';
+          padding.right = `padding-right: var(--me-dialog-offset-right, var(--me-dialog-dock-${this.dock}-width)) !important;`;
           break;
         case 'bottom':
-          padding.bottom = 'padding-bottom: var(--me-dialog-offset-bottom, var(--me-dialog-dock-height)) !important;';
+          padding.bottom = `padding-bottom: var(--me-dialog-offset-bottom, var(--me-dialog-dock-${this.dock}-height)) !important;`;
           break;
         case 'left':
-          padding.left = 'padding-left: var(--me-dialog-offset-left, var(--me-dialog-dock-width)) !important;';
+          padding.left = `padding-left: var(--me-dialog-offset-left, var(--me-dialog-dock-${this.dock}-width)) !important;`;
           break;
         default:
           break;
