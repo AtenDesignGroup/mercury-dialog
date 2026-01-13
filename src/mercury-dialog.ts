@@ -195,13 +195,17 @@ export class MercuryDialog extends LitElement {
 
     button[data-resize-dir] {
       position: absolute;
-      opacity: .5;
       border-radius: 0;
       display: flex;
       align-items: center;
       justify-content: center;
       padding: 0;
       z-index: 10;
+      background: none;
+    }
+
+    button[data-resize-dir]:hover {
+      background-color: var(--me-dialog-icon-button-background-color-hover, #efefef);
     }
 
     button[data-resize-dir]:after {
@@ -223,6 +227,15 @@ export class MercuryDialog extends LitElement {
       width: 3px;
       border-left-width: 1px;
       border-right-width: 1px;
+      box-shadow: 0 0 0 calc(var(--me-resize-button-size) / 2) #fff;
+      background: var(--me-dialog-main-background-color, #fff);
+    }
+
+
+    button[data-resize-dir="e"]:hover:after,
+    button[data-resize-dir="w"]:hover:after {
+      background-color: var(--me-dialog-icon-button-background-color-hover, #efefef);
+      box-shadow: 0 0 0 calc(var(--me-resize-button-size) / 2) var(--me-dialog-icon-button-background-color-hover, #efefef);
     }
 
     button[data-resize-dir="e"] {
