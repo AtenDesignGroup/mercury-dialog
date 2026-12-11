@@ -207,10 +207,19 @@ export class MercuryDialog extends LitElement {
       padding: 0;
       z-index: 10;
       background: none;
+      /* Let touch drags reach the pointer handlers instead of panning the page. */
+      touch-action: none;
     }
 
     button[data-resize-dir]:hover {
       background-color: var(--me-dialog-icon-button-background-color-hover, #efefef);
+    }
+
+    /* Finger-sized resize handle on touch screens. */
+    @media (pointer: coarse) {
+      :host {
+        --me-resize-button-size: 20px;
+      }
     }
 
     button[data-resize-dir]:after {
@@ -417,6 +426,11 @@ export class MercuryDialog extends LitElement {
   // private _dialogStatus = DialogStatus.Closed;
   private _resizeDirection = ResizeDirection.None;
   private _resizeObserver: ResizeObserver | null = null;
+  // The touch or pen pointer currently resizing the dialog, if any.
+  private _resizePointerId: number | null = null;
+  // Changes when the dialog is removed, so a mouse drag still starting can
+  // tell it was cancelled.
+  private _dragStartToken = 0;
   private styles = document.createElement('style');
 
   override connectedCallback() {
@@ -428,6 +442,12 @@ export class MercuryDialog extends LitElement {
   override disconnectedCallback() {
     super.disconnectedCallback()
     this.styles.remove();
+    // Don't leave a drag half-finished (and its listeners behind) when the
+    // dialog is removed from the page, and drop a mouse drag that is still
+    // starting.
+    this._dragStartToken++;
+    this._stopListeningForResizePointer();
+    this._onDragMouseUp();
   }
 
   _getResizeDirection () {
@@ -451,6 +471,9 @@ export class MercuryDialog extends LitElement {
   async _handleClose () {
     const dialog = await this._dialog;
     this.returnValue = dialog.returnValue;
+    // End a touch or pen drag now, before a close listener can reopen the
+    // dialog in the same update.
+    this._endPointerResize();
     this.open = false;
     this._pushBody();
     this.dispatchEvent(new Event('close'));
@@ -536,6 +559,7 @@ export class MercuryDialog extends LitElement {
           ${this.resizable && this.dock !== 'none'
             ? html`<button
             @mousedown=${this._onResizeMouseDown}
+            @pointerdown=${this._onResizePointerDown}
             id="resizeButton"
             data-resize-dir=${this._getResizeDirection()}
             >
@@ -553,6 +577,12 @@ export class MercuryDialog extends LitElement {
   }
 
   override async updated(changedProperties) {
+    const closed = changedProperties.has('open') && !this.open;
+    if (changedProperties.has('dock') || closed) {
+      // The drag's direction and starting size belong to the old dock, and a
+      // closed dialog has nothing left to resize.
+      this._endPointerResize();
+    }
     if (changedProperties.has('dock') || changedProperties.has('push') || changedProperties.has('modal')) {
       this._pushBody();
     }
@@ -667,6 +697,10 @@ export class MercuryDialog extends LitElement {
   };
 
   private async _onResizeMouseDown(event: MouseEvent) {
+    if (this._resizePointerId !== null) {
+      // A touch or pen drag owns the resize; a mouse press must not take over.
+      return;
+    }
     this._dialogInteraction = DialogInteraction.Resize;
     if (event.target instanceof HTMLButtonElement) {
       const dir = event.target.getAttribute('data-resize-dir');
@@ -675,8 +709,102 @@ export class MercuryDialog extends LitElement {
     this._onDragMouseDown(event);
   }
 
+  /**
+   * Resizes the dialog from a touch or pen drag.
+   *
+   * The browser takes such a drag for a pan and fires pointercancel, and no
+   * mouse events fire for it, so it can't be handled by _onResizeMouseDown
+   * alone. Mouse input is left to the mouse events.
+   *
+   * This path is self-contained: it follows the pointer with pointer events
+   * only, so a mouse used at the same time can't move or end the drag.
+   */
+  private _onResizePointerDown(event: PointerEvent) {
+    // Only touch and pen are handled here. Mouse input has its own events,
+    // and an event without a pointer type is not a real finger or pen.
+    if (event.pointerType !== 'touch' && event.pointerType !== 'pen') {
+      return;
+    }
+    if (this._dragInProgress()) {
+      // Stops this press's compatibility mouse events, which would otherwise
+      // restart and then end the drag that is under way.
+      event.preventDefault();
+      return;
+    }
+    const handle = event.currentTarget as HTMLElement;
+    const dialog = this.renderRoot.querySelector<HTMLDialogElement>('#dialog');
+    if (!dialog) {
+      return;
+    }
+    // Stops the compatibility mouse events some pens fire, which would start
+    // a second drag.
+    event.preventDefault();
+    try {
+      // Touch pointers are captured implicitly; this keeps pen drags on the
+      // handle too. It throws if the pointer is already gone.
+      handle.setPointerCapture(event.pointerId);
+    } catch {
+      // Not needed for the drag to work.
+    }
+    this._resizePointerId = event.pointerId;
+    this._dialogInteraction = DialogInteraction.Resize;
+    this._resizeDirection = handle.getAttribute(
+      'data-resize-dir'
+    ) as ResizeDirection;
+    this._startDrag(event, dialog);
+    document.addEventListener('pointermove', this._onResizePointerMove);
+    document.addEventListener('pointerup', this._onResizePointerEnd);
+    document.addEventListener('pointercancel', this._onResizePointerEnd);
+    // The pointer is lost without pointerup or pointercancel reaching the
+    // document, for example when an ancestor stops the event.
+    document.addEventListener('lostpointercapture', this._onResizePointerEnd);
+  }
+
+  private _onResizePointerMove = (event: PointerEvent) => {
+    if (event.pointerId === this._resizePointerId) {
+      this._onDragMouseMove(event);
+    }
+  };
+
+  private _onResizePointerEnd = (event: PointerEvent) => {
+    if (event.pointerId !== this._resizePointerId) {
+      return;
+    }
+    this._stopListeningForResizePointer();
+    this._onDragMouseUp();
+  };
+
+  private _endPointerResize() {
+    if (this._resizePointerId !== null) {
+      this._stopListeningForResizePointer();
+      this._onDragMouseUp();
+    }
+  }
+
+  private _stopListeningForResizePointer() {
+    this._resizePointerId = null;
+    document.removeEventListener('pointermove', this._onResizePointerMove);
+    document.removeEventListener('pointerup', this._onResizePointerEnd);
+    document.removeEventListener('pointercancel', this._onResizePointerEnd);
+    document.removeEventListener(
+      'lostpointercapture',
+      this._onResizePointerEnd
+    );
+  }
+
+  /**
+   * Whether a resize or move is under way, so a touch or pen must not start
+   * another one over it.
+   */
+  private _dragInProgress() {
+    return (
+      this._resizePointerId !== null ||
+      this._dialogInteraction !== DialogInteraction.Idle
+    );
+  }
+
   private async _onMoveMouseDown(event: MouseEvent) {
-    if (this.moveable) {
+    if (this.moveable && this._resizePointerId === null) {
       this._dialogInteraction = DialogInteraction.Move;
       this.dock = 'none';
       this._onDragMouseDown(event);
@@ -684,16 +812,25 @@ export class MercuryDialog extends LitElement {
   }
 
   private async _onDragMouseDown(event: MouseEvent) {
+    const token = this._dragStartToken;
     const dialog = await this._dialog;
+    if (token !== this._dragStartToken) {
+      // Removed (and maybe added back) while waiting for the dialog.
+      return;
+    }
+    this._startDrag(event, dialog);
+
+    document.addEventListener('mouseup', this._onDragMouseUp);
+    document.addEventListener('mousemove', this._onDragMouseMove);
+  }
+
+  private _startDrag(event: MouseEvent, dialog: HTMLDialogElement) {
     this._dragStartX = event.clientX;
     this._dragStartY = event.clientY;
     this._dragStartHeight = dialog.offsetHeight;
     this._dragStartWidth = dialog.offsetWidth;
     this._offsetLeft = dialog.offsetLeft;
     this._offsetTop = dialog.offsetTop;
-
-    document.addEventListener('mouseup', this._onDragMouseUp);
-    document.addEventListener('mousemove', this._onDragMouseMove);
   }
 
   private _onDragMouseUp = () => {
